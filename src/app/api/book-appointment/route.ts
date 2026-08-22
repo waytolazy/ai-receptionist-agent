@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { checkWebhookSecret } from "@/lib/webhook-auth";
 
 // POST /api/book-appointment
 //
@@ -29,6 +30,10 @@ interface ParsedCall {
 }
 
 export async function POST(req: NextRequest) {
+  if (!checkWebhookSecret(req)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const raw = await req.json().catch(() => null);
   if (!raw || typeof raw !== "object") {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });

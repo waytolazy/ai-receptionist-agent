@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { sendSummaryEmail } from "@/lib/email";
+import { checkWebhookSecret } from "@/lib/webhook-auth";
 
 // POST /api/call-summary
 //
@@ -27,8 +28,9 @@ import { sendSummaryEmail } from "@/lib/email";
 //
 // We accept both shapes and normalize them.
 //
-// TODO(Auth): validate a shared secret (WEBHOOK_SECRET) before going live.
-//   Vapi sends `x-vapi-secret`; Retell signs requests with HMAC.
+// Auth: shared secret validated via checkWebhookSecret (WEBHOOK_SECRET env).
+//   Accepts `X-Webhook-Secret` (custom header) or `x-vapi-secret` (Vapi's
+//   built-in Server URL Secret field). See src/lib/webhook-auth.ts.
 
 interface NormalizedSummary {
   business_id: string;
@@ -41,6 +43,10 @@ interface NormalizedSummary {
 }
 
 export async function POST(req: NextRequest) {
+  if (!checkWebhookSecret(req)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const raw = await req.json().catch(() => null);
   if (!raw || typeof raw !== "object") {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });

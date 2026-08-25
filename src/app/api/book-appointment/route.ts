@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { checkWebhookSecret } from "@/lib/webhook-auth";
+import type { BusinessHours } from "@/lib/types";
 
 // POST /api/book-appointment
 //
@@ -13,6 +14,17 @@ import { checkWebhookSecret } from "@/lib/webhook-auth";
 //
 // For Vapi we MUST respond with { results: [{ toolCallId, result }] } so the
 // model knows the tool finished. Otherwise the assistant just hangs.
+//
+// IMPORTANT: this endpoint ALWAYS saves the request (status "pending") so no
+// lead is ever lost, even when the requested time looks bad. What changed is
+// that it now actually checks the requested date/time against the business's
+// hours and its other appointment_requests before answering, and tells the
+// AI the truth instead of always saying "Booked!" regardless of conflicts.
+// The AI is expected to relay that to the caller (offer another time / say a
+// human will confirm) rather than promise a slot that isn't real. A human
+// still has to review + confirm every request in the dashboard
+// (/business/[id] > Appointment requests) — this is a smarter intake, not a
+// fully automated calendar.
 
 interface BookingArgs {
   business_id?: string;
@@ -26,8 +38,16 @@ interface BookingArgs {
 
 interface ParsedCall {
   args: BookingArgs;
-  toolCallId: string | null;   // present for Vapi
+  toolCallId: string | null; // present for Vapi
 }
+
+const DEFAULT_DURATION_MINUTES = 60;
+// Matches the "leave at least 30 minutes between bookings" rule shops set in
+// Booking rules — enforced here for real instead of just hoping the model
+// remembers it mid-call.
+const BUFFER_MINUTES = 30;
+
+type AvailabilityFlag = "ok" | "no_datetime" | "outside_hours" | "conflict";
 
 export async function POST(req: NextRequest) {
   if (!checkWebhookSecret(req)) {
@@ -64,6 +84,21 @@ export async function POST(req: NextRequest) {
       continue;
     }
 
+    const date = normalizeDate(args.date);
+    const time = normalizeTime(args.time);
+
+    const flag = await checkAvailability(supabase, args.business_id, date, time, args.service);
+
+    const flagPrefix =
+      flag === "outside_hours"
+        ? "[OUTSIDE BUSINESS HOURS] "
+        : flag === "conflict"
+        ? "[POSSIBLE DOUBLE-BOOK] "
+        : "";
+    const notes = flagPrefix
+      ? `${flagPrefix}${args.notes ?? ""}`.trim()
+      : args.notes ?? null;
+
     const { data, error } = await supabase
       .from("appointment_requests")
       .insert({
@@ -71,9 +106,9 @@ export async function POST(req: NextRequest) {
         customer_name: args.name.trim(),
         customer_phone: args.phone.trim(),
         service: args.service ?? null,
-        appointment_date: normalizeDate(args.date),
-        appointment_time: normalizeTime(args.time),
-        notes: args.notes ?? null,
+        appointment_date: date,
+        appointment_time: time,
+        notes,
         status: "pending",
       })
       .select("*")
@@ -89,10 +124,7 @@ export async function POST(req: NextRequest) {
       continue;
     }
 
-    results.push({
-      toolCallId,
-      result: `Booked. Appointment ID ${data.id}. The shop will confirm by text shortly.`,
-    });
+    results.push({ toolCallId, result: resultMessage(flag, data.id) });
   }
 
   // Vapi expects { results: [{ toolCallId, result }] }
@@ -113,6 +145,126 @@ export async function POST(req: NextRequest) {
     },
     { status: 201 }
   );
+}
+
+// ----------------------------------------------------------------------------
+// Availability check
+// ----------------------------------------------------------------------------
+
+// Best-effort, no external calendar involved — just this business's own hours
+// and its other pending/confirmed appointment_requests. Never throws; on any
+// lookup failure it falls back to "ok" so a request is never silently dropped
+// just because the availability check itself broke.
+async function checkAvailability(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  businessId: string,
+  date: string | null,
+  time: string | null,
+  requestedService: string | undefined
+): Promise<AvailabilityFlag> {
+  if (!date || !time) return "no_datetime";
+
+  try {
+    const [businessRes, servicesRes, existingRes] = await Promise.all([
+      supabase.from("businesses").select("business_hours").eq("id", businessId).maybeSingle(),
+      supabase.from("services").select("name, duration_minutes").eq("business_id", businessId),
+      supabase
+        .from("appointment_requests")
+        .select("service, appointment_time")
+        .eq("business_id", businessId)
+        .eq("appointment_date", date)
+        .in("status", ["pending", "confirmed"]),
+    ]);
+
+    const hours = (businessRes.data?.business_hours ?? {}) as BusinessHours;
+    const services = (servicesRes.data ?? []) as {
+      name: string;
+      duration_minutes: number | null;
+    }[];
+
+    if (!isWithinHours(date, time, hours)) return "outside_hours";
+
+    const duration = findDuration(requestedService, services);
+    const [start, end] = timeRangeMinutes(time, duration);
+
+    const existing = (existingRes.data ?? []) as {
+      service: string | null;
+      appointment_time: string | null;
+    }[];
+
+    const hasConflict = existing.some((row) => {
+      if (!row.appointment_time) return false;
+      const otherDuration = findDuration(row.service ?? undefined, services);
+      const [otherStart, otherEnd] = timeRangeMinutes(row.appointment_time.slice(0, 5), otherDuration);
+      return rangesOverlap(start - BUFFER_MINUTES, end + BUFFER_MINUTES, otherStart, otherEnd);
+    });
+
+    return hasConflict ? "conflict" : "ok";
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error("[book-appointment] availability check failed", err);
+    return "ok";
+  }
+}
+
+function resultMessage(flag: AvailabilityFlag, appointmentId: string): string {
+  switch (flag) {
+    case "outside_hours":
+      return `Saved as a request, but that time is outside business hours — ask the caller for a different time, or let them know the shop will call to reschedule. Appointment ID ${appointmentId}.`;
+    case "conflict":
+      return `Saved as a request, but there's already another booking near that time — let the caller know it's not guaranteed yet and the shop will confirm the exact time by text. Appointment ID ${appointmentId}.`;
+    case "no_datetime":
+      return `Saved the request, but no clear date or time was captured — let the caller know someone will call to schedule. Appointment ID ${appointmentId}.`;
+    default:
+      return `Booked. That time looks open. Appointment ID ${appointmentId}. The shop will confirm by text shortly.`;
+  }
+}
+
+function findDuration(
+  serviceName: string | undefined,
+  services: { name: string; duration_minutes: number | null }[]
+): number {
+  if (serviceName) {
+    const norm = serviceName.trim().toLowerCase();
+    const match =
+      services.find((s) => s.name.trim().toLowerCase() === norm) ??
+      services.find((s) => {
+        const svcNorm = s.name.trim().toLowerCase();
+        return norm.includes(svcNorm) || svcNorm.includes(norm);
+      });
+    if (match?.duration_minutes) return match.duration_minutes;
+  }
+  return DEFAULT_DURATION_MINUTES;
+}
+
+function dayKey(dateStr: string): keyof BusinessHours {
+  const keys: (keyof BusinessHours)[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  return keys[d.getUTCDay()];
+}
+
+// "HH:MM" strings compare correctly with plain string comparison since
+// normalizeTime always zero-pads to 24h format.
+function isWithinHours(date: string, time: string, hours: BusinessHours): boolean {
+  const day = hours[dayKey(date)];
+  if (!day || (day as { closed?: boolean }).closed) return false;
+  const { open, close } = day as { open: string; close: string };
+  if (!open || !close) return false;
+  return time >= open && time <= close;
+}
+
+function toMinutes(t: string): number {
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + m;
+}
+
+function timeRangeMinutes(time: string, duration: number): [number, number] {
+  const start = toMinutes(time);
+  return [start, start + duration];
+}
+
+function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return aStart < bEnd && bStart < aEnd;
 }
 
 // ----------------------------------------------------------------------------

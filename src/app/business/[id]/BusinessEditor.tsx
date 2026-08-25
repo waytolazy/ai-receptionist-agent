@@ -2,7 +2,14 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import type { Business, Service, Faq, BusinessHours, DayHours } from "@/lib/types";
+import type {
+  Business,
+  Service,
+  Faq,
+  BusinessHours,
+  DayHours,
+  AppointmentRequest,
+} from "@/lib/types";
 
 const DAYS: { key: keyof BusinessHours; label: string }[] = [
   { key: "mon", label: "Monday" },
@@ -18,9 +25,10 @@ interface Props {
   business: Business;
   services: Service[];
   faqs: Faq[];
+  appointments: AppointmentRequest[];
 }
 
-export default function BusinessEditor({ business, services, faqs }: Props) {
+export default function BusinessEditor({ business, services, faqs, appointments }: Props) {
   const router = useRouter();
 
   // ----- Top-level business fields -----
@@ -260,6 +268,11 @@ export default function BusinessEditor({ business, services, faqs }: Props) {
       </div>
 
       {/* ---------------------------------------------------------------- */}
+      {/* Appointment requests                                              */}
+      {/* ---------------------------------------------------------------- */}
+      <AppointmentsEditor businessId={business.id} initial={appointments} />
+
+      {/* ---------------------------------------------------------------- */}
       {/* Services                                                          */}
       {/* ---------------------------------------------------------------- */}
       <ServicesEditor businessId={business.id} initial={services} />
@@ -269,6 +282,143 @@ export default function BusinessEditor({ business, services, faqs }: Props) {
       {/* ---------------------------------------------------------------- */}
       <FaqsEditor businessId={business.id} initial={faqs} />
     </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Appointment requests
+//
+// Everything the AI books during a call lands here as "pending" — nothing is
+// ever auto-confirmed. The AI's booking tool now flags requests that fall
+// outside business hours or overlap another booking (see
+// /api/book-appointment), which shows up below as a highlighted note. A
+// human reviews and confirms/cancels each one; this is the only place in the
+// app that actually shows appointment requests.
+// ----------------------------------------------------------------------------
+function AppointmentsEditor({
+  businessId,
+  initial,
+}: {
+  businessId: string;
+  initial: AppointmentRequest[];
+}) {
+  const router = useRouter();
+  const [items, setItems] = useState<AppointmentRequest[]>(initial);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  async function setStatus(id: string, status: AppointmentRequest["status"]) {
+    setBusyId(id);
+    const res = await fetch(`/api/business/${businessId}/appointments/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    if (res.ok) {
+      setItems((arr) => arr.map((a) => (a.id === id ? { ...a, status } : a)));
+      router.refresh();
+    }
+    setBusyId(null);
+  }
+
+  const pendingCount = items.filter((a) => a.status === "pending").length;
+
+  return (
+    <section className="card space-y-4">
+      <div className="flex items-center gap-2">
+        <h2 className="text-lg font-medium">Appointment requests</h2>
+        {pendingCount > 0 && (
+          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+            {pendingCount} pending
+          </span>
+        )}
+      </div>
+
+      {items.length === 0 ? (
+        <p className="text-sm text-gray-500">
+          No appointment requests yet. These show up here as soon as the AI books one on a call.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {items.map((a) => {
+            const flagged =
+              !!a.notes &&
+              (a.notes.startsWith("[OUTSIDE BUSINESS HOURS]") ||
+                a.notes.startsWith("[POSSIBLE DOUBLE-BOOK]"));
+            return (
+              <div
+                key={a.id}
+                className={`rounded-md border p-3 ${
+                  flagged ? "border-amber-300 bg-amber-50" : "border-gray-200"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="font-medium">
+                      {a.customer_name}{" "}
+                      <span className="font-normal text-gray-500">· {a.customer_phone}</span>
+                    </div>
+                    <div className="text-sm text-gray-600">
+                      {a.service ?? "No service specified"}
+                      {" — "}
+                      {a.appointment_date ?? "no date"}{" "}
+                      {a.appointment_time ? a.appointment_time.slice(0, 5) : ""}
+                    </div>
+                    {a.notes && (
+                      <div
+                        className={`mt-1 text-sm ${
+                          flagged ? "font-medium text-amber-800" : "text-gray-500"
+                        }`}
+                      >
+                        {a.notes}
+                      </div>
+                    )}
+                  </div>
+                  <StatusBadge status={a.status} />
+                </div>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    className="btn-secondary"
+                    disabled={busyId === a.id || a.status === "confirmed"}
+                    onClick={() => setStatus(a.id, "confirmed")}
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    className="btn-secondary"
+                    disabled={busyId === a.id || a.status === "cancelled"}
+                    onClick={() => setStatus(a.id, "cancelled")}
+                  >
+                    Cancel
+                  </button>
+                  {a.status !== "pending" && (
+                    <button
+                      className="btn-secondary"
+                      disabled={busyId === a.id}
+                      onClick={() => setStatus(a.id, "pending")}
+                    >
+                      Reset to pending
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function StatusBadge({ status }: { status: AppointmentRequest["status"] }) {
+  const styles: Record<AppointmentRequest["status"], string> = {
+    pending: "bg-amber-100 text-amber-800",
+    confirmed: "bg-green-100 text-green-800",
+    cancelled: "bg-gray-100 text-gray-600",
+  };
+  return (
+    <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${styles[status]}`}>
+      {status}
+    </span>
   );
 }
 

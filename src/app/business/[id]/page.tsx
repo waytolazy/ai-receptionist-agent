@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getSupabaseAdmin } from "@/lib/supabase";
-import type { Business, Service, Faq } from "@/lib/types";
+import type { Business, Service, Faq, AppointmentRequest } from "@/lib/types";
 import BusinessEditor from "./BusinessEditor";
 
 export const dynamic = "force-dynamic";
@@ -10,19 +10,26 @@ async function fetchAll(id: string): Promise<{
   business: Business | null;
   services: Service[];
   faqs: Faq[];
+  appointments: AppointmentRequest[];
 }> {
   const supabase = getSupabaseAdmin();
 
-  const [bizRes, svcRes, faqRes] = await Promise.all([
+  const [bizRes, svcRes, faqRes, apptRes] = await Promise.all([
     supabase.from("businesses").select("*").eq("id", id).maybeSingle(),
     supabase.from("services").select("*").eq("business_id", id).order("created_at"),
     supabase.from("faqs").select("*").eq("business_id", id).order("created_at"),
+    supabase
+      .from("appointment_requests")
+      .select("*")
+      .eq("business_id", id)
+      .order("created_at", { ascending: false }),
   ]);
 
   return {
     business: (bizRes.data as Business) ?? null,
     services: (svcRes.data as Service[]) ?? [],
     faqs: (faqRes.data as Faq[]) ?? [],
+    appointments: (apptRes.data as AppointmentRequest[]) ?? [],
   };
 }
 
@@ -31,7 +38,7 @@ export default async function BusinessPage({
 }: {
   params: { id: string };
 }) {
-  const { business, services, faqs } = await fetchAll(params.id);
+  const { business, services, faqs, appointments } = await fetchAll(params.id);
   if (!business) notFound();
 
   return (
@@ -56,6 +63,7 @@ export default async function BusinessPage({
         business={business}
         services={services}
         faqs={faqs}
+        appointments={appointments}
       />
     </div>
   );

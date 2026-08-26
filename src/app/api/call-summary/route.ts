@@ -152,16 +152,27 @@ function normalizeWebhook(
 
   if (vapi && typeof vapi === "object") {
     const call = (vapi.call ?? {}) as Record<string, unknown>;
-    const customer = (call.customer ?? {}) as Record<string, unknown>;
-    const startedAt = pickString(call, "startedAt");
-    const endedAt = pickString(call, "endedAt");
+    // Vapi has moved fields around between versions: customer may live on
+    // message.call.customer OR message.customer, the summary on
+    // message.summary OR message.analysis.summary, and timestamps on
+    // message.call OR the message itself. Check both so an SDK update
+    // doesn't silently blank out call logs.
+    const customer = (call.customer ??
+      (vapi as Record<string, unknown>).customer ??
+      {}) as Record<string, unknown>;
+    const startedAt = pickString(call, "startedAt") ?? pickString(vapi, "startedAt");
+    const endedAt = pickString(call, "endedAt") ?? pickString(vapi, "endedAt");
     return {
       business_id,
       caller_phone: pickString(customer, "number"),
       caller_name: pickString(customer, "name"),
-      duration_seconds: durationFromIso(startedAt, endedAt),
-      summary: pickString(vapi, "summary") ?? "",
-      transcript: pickString(vapi, "transcript"),
+      duration_seconds:
+        durationFromIso(startedAt, endedAt) ??
+        secondsFrom(pickNumber(vapi, "durationSeconds")),
+      summary:
+        pickString(vapi, "summary") ?? pickString(vapi, ["analysis", "summary"]) ?? "",
+      transcript:
+        pickString(vapi, "transcript") ?? pickString(vapi, ["artifact", "transcript"]),
       call_started_at: startedAt,
     };
   }
@@ -215,6 +226,10 @@ function pick(obj: unknown, path: string | string[]): unknown {
     cur = (cur as Record<string, unknown>)[k];
   }
   return cur;
+}
+
+function secondsFrom(n: number | null): number | null {
+  return n != null ? Math.round(n) : null;
 }
 
 function durationFromIso(start: string | null, end: string | null): number | null {

@@ -74,6 +74,8 @@ export async function POST(req: NextRequest) {
 
   const supabase = getSupabaseAdmin();
   const results: { toolCallId: string | null; result: string }[] = [];
+  let anySaved = false;
+  let anyInsertError = false;
 
   for (const { args, toolCallId } of calls) {
     if (!args.business_id || !args.name || !args.phone) {
@@ -105,7 +107,7 @@ export async function POST(req: NextRequest) {
         business_id: args.business_id,
         customer_name: args.name.trim(),
         customer_phone: args.phone.trim(),
-        service: args.service ?? null,
+        service: args.service?.trim() || null,
         appointment_date: date,
         appointment_time: time,
         notes,
@@ -117,6 +119,7 @@ export async function POST(req: NextRequest) {
     if (error) {
       // eslint-disable-next-line no-console
       console.error("[book-appointment] insert failed", error);
+      anyInsertError = true;
       results.push({
         toolCallId,
         result: `Sorry, we couldn't save that booking: ${error.message}`,
@@ -124,6 +127,7 @@ export async function POST(req: NextRequest) {
       continue;
     }
 
+    anySaved = true;
     results.push({ toolCallId, result: resultMessage(flag, data.id) });
   }
 
@@ -137,13 +141,15 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Direct/curl style — return the simple ok shape.
+  // Direct/curl style — return the simple ok shape, and be honest about
+  // failure: a request that didn't save must not answer 201 ok:true.
   return NextResponse.json(
     {
-      ok: true,
+      ok: anySaved,
       message: results[0]?.result ?? "Booked",
     },
-    { status: 201 }
+    // 201 saved · 500 DB insert failed · 400 request was missing fields
+    { status: anySaved ? 201 : anyInsertError ? 500 : 400 }
   );
 }
 
@@ -182,9 +188,10 @@ async function checkAvailability(
       duration_minutes: number | null;
     }[];
 
-    if (!isWithinHours(date, time, hours)) return "outside_hours";
-
     const duration = findDuration(requestedService, services);
+
+    if (!isWithinHours(date, time, duration, hours)) return "outside_hours";
+
     const [start, end] = timeRangeMinutes(time, duration);
 
     const existing = (existingRes.data ?? []) as {
@@ -243,14 +250,34 @@ function dayKey(dateStr: string): keyof BusinessHours {
   return keys[d.getUTCDay()];
 }
 
-// "HH:MM" strings compare correctly with plain string comparison since
-// normalizeTime always zero-pads to 24h format.
-function isWithinHours(date: string, time: string, hours: BusinessHours): boolean {
+// Duration-aware hours check, compared in minutes (not strings) so un-padded
+// times like "8:00" still compare correctly. The WHOLE job must fit inside
+// the day's hours: a 4-hour Full Detail can't start at 5pm when the shop
+// closes at 6 — that used to slip through when only the start time was checked.
+function isWithinHours(
+  date: string,
+  time: string,
+  durationMinutes: number,
+  hours: BusinessHours
+): boolean {
+  // No hours configured at all for this business — treat as unknown rather
+  // than flagging every single request as outside hours.
+  if (Object.keys(hours).length === 0) return true;
+
   const day = hours[dayKey(date)];
   if (!day || (day as { closed?: boolean }).closed) return false;
   const { open, close } = day as { open: string; close: string };
   if (!open || !close) return false;
-  return time >= open && time <= close;
+
+  const openMin = toMinutes(open);
+  const closeMin = toMinutes(close);
+  const startMin = toMinutes(time);
+  // Malformed hours strings — don't punish the caller for bad config.
+  if (Number.isNaN(openMin) || Number.isNaN(closeMin) || Number.isNaN(startMin)) {
+    return true;
+  }
+
+  return startMin >= openMin && startMin < closeMin && startMin + durationMinutes <= closeMin;
 }
 
 function toMinutes(t: string): number {
@@ -330,6 +357,7 @@ function normalizeTime(t: string | undefined): string | null {
   // Already 24h HH:MM or HH:MM:SS
   if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(t)) {
     const [h, m] = t.split(":");
+    if (Number(h) > 23 || Number(m) > 59) return null; // "9:75" etc.
     return `${h.padStart(2, "0")}:${m}`;
   }
   // Try parsing "2pm", "2:30 PM"
@@ -337,6 +365,7 @@ function normalizeTime(t: string | undefined): string | null {
   if (match) {
     let h = parseInt(match[1], 10);
     const m = match[2] ?? "00";
+    if (h > 12 || Number(m) > 59) return null; // "13pm", "2:75pm"
     const ampm = match[3].toLowerCase();
     if (ampm === "pm" && h < 12) h += 12;
     if (ampm === "am" && h === 12) h = 0;

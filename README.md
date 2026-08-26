@@ -1,133 +1,145 @@
-# AI Receptionist
+# 📞 AI Receptionist
 
-A simple Next.js admin app for managing AI phone receptionist clients. Each
-business has its own config that controls how the AI answers calls, books
-appointments, transfers calls, and emails summaries.
+**An AI phone receptionist platform for small service businesses** — it answers every call instantly, quotes services, answers FAQs, and captures booking requests while the owner is mid-job. Built as a multi-client admin app: one dashboard, one row per client business, each with its own config driving how the AI behaves on their line.
 
-## Tech stack
+> **Live demo:** call the Shine Auto Detailing assistant at **+1 (984) 229-1169** and ask about a full detail.
 
-- Next.js 14 (App Router) + TypeScript
-- Supabase (Postgres) for storage
-- Tailwind CSS
-- Resend for sending call-summary emails (swappable)
-- Webhook routes compatible with Vapi and Retell
-- Twilio-compatible phone number fields (E.164)
+---
 
-## Pages
+## ✨ What it does
 
-| Route                | What it does                                          |
-| -------------------- | ----------------------------------------------------- |
-| `/dashboard`         | List all businesses; add a new one                    |
-| `/business/[id]`     | Edit one business: hours, services, FAQs, AI prompts… |
+| | |
+|---|---|
+| 🤖 **Answers every call** | Vapi-powered voice assistant with a per-business prompt: greeting, services, prices, hours, FAQs |
+| 📅 **Smart booking intake** | Checks business hours **and** existing bookings (with the job's real duration + a 30-min buffer) before telling a caller a slot looks open — and flags anything suspicious for human review |
+| 🗂️ **Never loses a lead** | Every booking request is saved, even bad-time ones — flagged `[OUTSIDE BUSINESS HOURS]` or `[POSSIBLE DOUBLE-BOOK]` instead of dropped |
+| ✅ **Human stays in control** | Requests land as *pending* in the dashboard with Confirm / Cancel buttons — nothing is auto-committed to a calendar |
+| 📧 **Call summaries by email** | End-of-call webhook logs the call and emails the owner a summary (Resend) |
+| 🔐 **Locked down** | Basic-auth on the whole admin, shared-secret auth on both webhooks, fail-closed in production |
 
-## API routes
+## 🧭 How a call flows
 
-| Route                              | Method | Purpose                                                 |
-| ---------------------------------- | ------ | ------------------------------------------------------- |
-| `/api/business`                    | POST   | Create a business                                       |
-| `/api/business/[id]`               | PUT    | Update a business                                       |
-| `/api/business/[id]`               | DELETE | Delete a business                                       |
-| `/api/business/[id]/config`        | GET    | Full config bundle (business + services + faqs) as JSON |
-| `/api/business/[id]/services`      | POST   | Add a service                                           |
-| `/api/business/[id]/services/[id]` | PUT/DELETE | Update / delete a service                           |
-| `/api/business/[id]/faqs`          | POST   | Add an FAQ                                              |
-| `/api/business/[id]/faqs/[id]`     | PUT/DELETE | Update / delete an FAQ                              |
-| `/api/call-summary`                | POST   | Vapi/Retell webhook — saves call log + emails owner     |
-| `/api/book-appointment`            | POST   | Save an appointment request                             |
+```mermaid
+flowchart LR
+    A[📱 Caller] --> B[Vapi assistant<br/>per-business prompt]
+    B -->|book_appointment tool| C["/api/book-appointment"<br/>hours + conflict check]
+    B -->|end-of-call-report| D["/api/call-summary"]
+    C --> E[(Supabase)]
+    D --> E
+    D --> F[📧 Owner email<br/>via Resend]
+    E --> G[🖥️ Admin dashboard<br/>confirm / cancel]
+```
 
-## Setup
+## 🛠️ Tech stack
 
-1. **Install deps**
+- **Next.js 14** (App Router) + **TypeScript**
+- **Supabase** (Postgres) for storage — service-role key server-side only
+- **Tailwind CSS**
+- **Resend** for call-summary emails (swappable; no-ops gracefully in dev)
+- Webhooks compatible with **Vapi** and **Retell**
+- Twilio-compatible phone fields (E.164)
 
-   ```bash
-   npm install
-   ```
+## 🗺️ Pages & API
 
-2. **Create a Supabase project** at https://supabase.com and grab the URL,
-   anon key, and service-role key.
+| Route | What it does |
+|---|---|
+| `/dashboard` | List all client businesses; add a new one |
+| `/business/[id]` | Edit one business: hours, services, FAQs, AI prompts, **appointment requests** |
 
-3. **Run the schema and seed**
+| API route | Method | Purpose |
+|---|---|---|
+| `/api/business` | GET / POST | List / create businesses |
+| `/api/business/[id]` | GET / PUT / DELETE | Read / update / delete a business |
+| `/api/business/[id]/config` | GET | Full config bundle (business + services + FAQs) — feed this to the assistant |
+| `/api/business/[id]/services` `…/[serviceId]` | POST / PUT / DELETE | Manage services |
+| `/api/business/[id]/faqs` `…/[faqId]` | POST / PUT / DELETE | Manage FAQs |
+| `/api/business/[id]/appointments/[appointmentId]` | PUT | Confirm / cancel / reset a booking request (dashboard only) |
+| `/api/call-summary` | POST | 🔓* Vapi/Retell webhook — saves the call log + emails the owner |
+| `/api/book-appointment` | POST | 🔓* AI booking tool — availability check + save request |
 
-   In the Supabase SQL editor, paste and run:
+\* *Public past basic-auth, but protected by `WEBHOOK_SECRET` — see [Security](#-security).*
 
-   - `supabase/schema.sql`
-   - `supabase/seed.sql` (optional — creates the Shine Auto Detailing example)
+## 🚀 Setup
 
-4. **Environment variables**
+**1. Install**
 
-   Copy `.env.local.example` to `.env.local` and fill in:
+```bash
+npm install
+```
 
-   ```
-   NEXT_PUBLIC_SUPABASE_URL=...
-   NEXT_PUBLIC_SUPABASE_ANON_KEY=...
-   SUPABASE_SERVICE_ROLE_KEY=...
-   RESEND_API_KEY=...           # optional in dev
-   SUMMARY_FROM_EMAIL=receptionist@yourdomain.com
-   ```
+**2. Supabase** — create a project at [supabase.com](https://supabase.com), then in the SQL editor run:
 
-5. **Run it**
+- `supabase/schema.sql`
+- `supabase/seed.sql` *(optional — creates the Shine Auto Detailing example)*
 
-   ```bash
-   npm run dev
-   ```
+**3. Environment variables** — copy `.env.local.example` → `.env.local` (and mirror in Vercel → Settings → Environment Variables):
 
-   Open http://localhost:3000 — you'll be redirected to `/dashboard`.
+```bash
+# Supabase
+NEXT_PUBLIC_SUPABASE_URL=...
+NEXT_PUBLIC_SUPABASE_ANON_KEY=...
+SUPABASE_SERVICE_ROLE_KEY=...        # server-side only, never shipped to the browser
 
-## Where to plug in your integrations
+# Security (required in production — the app fails closed without them)
+BASIC_AUTH_USER=admin
+BASIC_AUTH_PASSWORD=...              # long random string; gates the whole admin
+WEBHOOK_SECRET=...                   # 32+ random chars; gates both webhooks
+
+# Email (optional in dev — logs to console if unset)
+RESEND_API_KEY=...
+SUMMARY_FROM_EMAIL=receptionist@yourdomain.com
+```
+
+**4. Run**
+
+```bash
+npm run dev
+```
+
+Open http://localhost:3000 → redirects to `/dashboard`.
+
+## 🔐 Security
+
+- **Admin:** `src/middleware.ts` basic-auths every page and API route. If `BASIC_AUTH_PASSWORD` is unset in production, everything 401s — a forgotten env var can never expose the admin.
+- **Webhooks:** `/api/call-summary` and `/api/book-appointment` skip basic-auth (Vapi calls them) but require a matching `X-Webhook-Secret` **or** `x-vapi-secret` header (`src/lib/webhook-auth.ts`).
+- **Writes:** every PUT goes through a field whitelist; child records are always scoped by `business_id`; the service-role key never leaves the server.
+
+## 🔌 Wiring up integrations
 
 Search the codebase for `TODO(` to find every plug-in point. The big ones:
 
 ### Vapi
 
-- Set the assistant's **Server URL** to `https://YOUR-DOMAIN/api/call-summary`
-  and enable the `end-of-call-report` event.
-- When creating a call, pass `metadata.business_id` so we know which business
-  the call belongs to.
-- Register `book_appointment` as a tool/function pointing at
-  `https://YOUR-DOMAIN/api/book-appointment`.
-- Pull the per-business prompt by fetching `/api/business/[id]/config` and
-  templating the response into your assistant's `systemPrompt`.
-
-See `src/app/api/call-summary/route.ts` for the exact payload shape we expect.
+1. Assistant **Server URL** → `https://YOUR-DOMAIN/api/call-summary?business_id=<uuid>`, with the `end-of-call-report` event enabled and the secret header set.
+2. Register **`book_appointment`** as a tool pointing at `https://YOUR-DOMAIN/api/book-appointment?business_id=<uuid>` (same secret header). The tool response tells the model honestly whether the time looks open, conflicts, or is outside hours — it relays that to the caller.
+3. Build the system prompt from `GET /api/business/[id]/config` (services, prices, hours, FAQs).
 
 ### Retell
 
-- Set the agent's **webhook_url** to `https://YOUR-DOMAIN/api/call-summary`.
-- Pass `metadata.business_id` when starting a call.
-- Register `book_appointment` as a custom tool.
+Same endpoints — set the agent's `webhook_url` to `/api/call-summary`, pass `metadata.business_id`, register `book_appointment` as a custom tool. Both payload shapes are normalized in `src/app/api/call-summary/route.ts`.
 
 ### Twilio
 
-- Provision a phone number in Twilio and point it at your Vapi/Retell agent.
-  Paste that E.164 number into the **Receptionist phone** field.
-- The **Human transfer phone** field is the number Vapi/Retell will dial when
-  the AI hands off to a human.
+Provision a number, point it at your Vapi/Retell agent, and paste the E.164 number into **Receptionist phone**. **Human transfer phone** is what the AI dials when it hands off to a person.
 
-### Calendly / Google Calendar
+### Calendars
 
-- Today, `/api/book-appointment` just saves a row to `appointment_requests`
-  with `status = 'pending'`. To actually create the event:
-  - **Calendly**: paste your booking link into the Calendar link field; the
-    AI can text/email it to the caller.
-  - **Google Calendar**: in
-    `src/app/api/book-appointment/route.ts`, after saving the row, call the
-    Google Calendar API with a service account to insert an event.
+Booking requests stay in `appointment_requests` for human confirmation by design. To go further: paste a **Calendly** link into the Calendar link field (the AI can text it to callers), or call the **Google Calendar** API after the insert in `src/app/api/book-appointment/route.ts`.
 
-## Database tables
+## 🗃️ Database
 
-- `businesses` — one row per AI receptionist client
-- `services` — menu of offerings per business
-- `faqs` — Q&A the AI can answer directly
-- `call_logs` — call summaries delivered by the webhook
-- `appointment_requests` — booking requests captured by the AI
+| Table | Holds |
+|---|---|
+| `businesses` | One row per client — hours, phones, prompts, booking rules |
+| `services` | Menu of offerings (prices in cents, durations in minutes) |
+| `faqs` | Q&A the AI answers directly |
+| `call_logs` | Every call summary from the webhook (raw payload kept for debugging) |
+| `appointment_requests` | Bookings captured by the AI — `pending` / `confirmed` / `cancelled` |
 
-See `supabase/schema.sql` for column-level comments.
+Column-level comments live in `supabase/schema.sql`.
 
-## Notes
+## 📝 Notes
 
-- **No auth in v1.** Anyone with the URL can edit any business. Add Supabase
-  Auth + Row Level Security before going to production.
-- The service-role key is used server-side only (in API routes and server
-  components). It never touches the browser.
-- The summary email uses Resend; if `RESEND_API_KEY` isn't set we just log
-  to the console so local dev still works.
+- The booking availability check is deliberately **best-effort**: if the check itself errors, the request still saves and the caller still gets a friendly answer — a lead is never lost to a bug.
+- A whole job must fit inside business hours: a 4-hour Full Detail can't start an hour before close.
+- Deploys go through the Git-connected Vercel project — pushes to `main` auto-deploy.

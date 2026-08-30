@@ -30,6 +30,15 @@ export function checkWebhookSecret(req: NextRequest): boolean {
 
   const got =
     req.headers.get("x-webhook-secret") ?? req.headers.get("x-vapi-secret");
+  if (got === expected) return true;
 
-  return got === expected;
+  // Vapi's newer tool UI only offers an "Authorization" field — accept the
+  // secret there too, with or without a "Bearer " prefix.
+  const auth = req.headers.get("authorization");
+  if (auth) {
+    const token = auth.replace(/^Bearer\s+/i, "").trim();
+    if (token === expected) return true;
+  }
+
+  return false;
 }

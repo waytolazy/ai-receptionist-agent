@@ -47,7 +47,7 @@ const DEFAULT_DURATION_MINUTES = 60;
 // remembers it mid-call.
 const BUFFER_MINUTES = 30;
 
-type AvailabilityFlag = "ok" | "no_datetime" | "outside_hours" | "conflict";
+type AvailabilityFlag = "ok" | "no_datetime" | "past_date" | "outside_hours" | "conflict";
 
 export async function POST(req: NextRequest) {
   if (!checkWebhookSecret(req)) {
@@ -65,6 +65,11 @@ export async function POST(req: NextRequest) {
 
   const calls = parseCalls(raw, queryBusinessId);
 
+  // The caller's REAL number, straight from Vapi's call object. Used to
+  // rescue bookings where the model invented a phone number or parroted the
+  // business's own number out of its prompt instead of asking the caller.
+  const vapiCallerNumber = extractVapiCallerNumber(raw);
+
   if (calls.length === 0) {
     return NextResponse.json(
       { error: "No tool call or booking payload found" },
@@ -78,7 +83,27 @@ export async function POST(req: NextRequest) {
   let anyInsertError = false;
 
   for (const { args, toolCallId } of calls) {
-    if (!args.business_id || !args.name || !args.phone) {
+    if (!args.business_id || !args.name) {
+      results.push({
+        toolCallId,
+        result: "Missing required fields (business_id, name, phone).",
+      });
+      continue;
+    }
+
+    // One lookup for both the phone sanity-check and the hours check.
+    const { data: biz } = await supabase
+      .from("businesses")
+      .select("business_hours, receptionist_phone")
+      .eq("id", args.business_id)
+      .maybeSingle();
+
+    const phone = resolveCustomerPhone(
+      args.phone,
+      vapiCallerNumber,
+      biz?.receptionist_phone ?? null
+    );
+    if (!phone) {
       results.push({
         toolCallId,
         result: "Missing required fields (business_id, name, phone).",
@@ -89,13 +114,22 @@ export async function POST(req: NextRequest) {
     const date = normalizeDate(args.date);
     const time = normalizeTime(args.time);
 
-    const flag = await checkAvailability(supabase, args.business_id, date, time, args.service);
+    const flag = await checkAvailability(
+      supabase,
+      args.business_id,
+      (biz?.business_hours ?? {}) as BusinessHours,
+      date,
+      time,
+      args.service
+    );
 
     const flagPrefix =
       flag === "outside_hours"
         ? "[OUTSIDE BUSINESS HOURS] "
         : flag === "conflict"
         ? "[POSSIBLE DOUBLE-BOOK] "
+        : flag === "past_date"
+        ? "[DATE IN PAST] "
         : "";
     const notes = flagPrefix
       ? `${flagPrefix}${args.notes ?? ""}`.trim()
@@ -106,7 +140,7 @@ export async function POST(req: NextRequest) {
       .insert({
         business_id: args.business_id,
         customer_name: args.name.trim(),
-        customer_phone: args.phone.trim(),
+        customer_phone: phone,
         service: args.service?.trim() || null,
         appointment_date: date,
         appointment_time: time,
@@ -164,15 +198,20 @@ export async function POST(req: NextRequest) {
 async function checkAvailability(
   supabase: ReturnType<typeof getSupabaseAdmin>,
   businessId: string,
+  hours: BusinessHours,
   date: string | null,
   time: string | null,
   requestedService: string | undefined
 ): Promise<AvailabilityFlag> {
   if (!date || !time) return "no_datetime";
 
+  // The model has no idea what today's date is unless the prompt tells it,
+  // so "Friday" can resolve to a date months in the past. One day of grace
+  // covers timezone skew between the server (UTC) and the business.
+  if (isInPast(date)) return "past_date";
+
   try {
-    const [businessRes, servicesRes, existingRes] = await Promise.all([
-      supabase.from("businesses").select("business_hours").eq("id", businessId).maybeSingle(),
+    const [servicesRes, existingRes] = await Promise.all([
       supabase.from("services").select("name, duration_minutes").eq("business_id", businessId),
       supabase
         .from("appointment_requests")
@@ -182,7 +221,6 @@ async function checkAvailability(
         .in("status", ["pending", "confirmed"]),
     ]);
 
-    const hours = (businessRes.data?.business_hours ?? {}) as BusinessHours;
     const services = (servicesRes.data ?? []) as {
       name: string;
       duration_minutes: number | null;
@@ -222,6 +260,8 @@ function resultMessage(flag: AvailabilityFlag, appointmentId: string): string {
       return `Saved as a request, but there's already another booking near that time — let the caller know it's not guaranteed yet and the shop will confirm the exact time by text. Appointment ID ${appointmentId}.`;
     case "no_datetime":
       return `Saved the request, but no clear date or time was captured — let the caller know someone will call to schedule. Appointment ID ${appointmentId}.`;
+    case "past_date":
+      return `Saved as a request, but the requested date is in the past — you may have miscalculated it. Ask the caller to confirm the exact day and month, then book again with the corrected date. Appointment ID ${appointmentId}.`;
     default:
       return `Booked. That time looks open. Appointment ID ${appointmentId}. The shop will confirm by text shortly.`;
   }
@@ -242,6 +282,16 @@ function findDuration(
     if (match?.duration_minutes) return match.duration_minutes;
   }
   return DEFAULT_DURATION_MINUTES;
+}
+
+// True when dateStr is more than one day before "today" in UTC. The one-day
+// grace means a legit same-day/last-night booking near midnight is never
+// wrongly flagged, while a hallucinated date months back always is.
+function isInPast(dateStr: string): boolean {
+  const yesterdayUtc = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  return dateStr < yesterdayUtc;
 }
 
 function dayKey(dateStr: string): keyof BusinessHours {
@@ -297,6 +347,43 @@ function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: numbe
 // ----------------------------------------------------------------------------
 // Helpers
 // ----------------------------------------------------------------------------
+
+// The caller's actual number from Vapi's payload (message.call.customer.number,
+// with message.customer as a fallback across Vapi versions).
+function extractVapiCallerNumber(raw: Record<string, unknown>): string | null {
+  const msg = (raw as { message?: Record<string, unknown> }).message;
+  if (!msg || typeof msg !== "object") return null;
+  const call = (msg.call ?? {}) as Record<string, unknown>;
+  const customer = (call.customer ?? msg.customer ?? {}) as Record<string, unknown>;
+  const num = customer.number;
+  return typeof num === "string" && num.trim() ? num.trim() : null;
+}
+
+// Last-10-digits comparison so "+15125550100", "1-512-555-0100" and
+// "(512) 555-0100" all count as the same number.
+function digitsOf(p: string): string {
+  const d = p.replace(/\D/g, "");
+  return d.length > 10 ? d.slice(-10) : d;
+}
+
+// Decide which phone number to store for the customer:
+//   - Model gave a number that ISN'T the business's own number → trust it
+//     (callers often want a different callback number than the one they
+//     dialed from).
+//   - Model gave nothing, or parroted the business's own line out of its
+//     prompt → fall back to the real caller ID from Vapi.
+function resolveCustomerPhone(
+  supplied: string | undefined,
+  callerNumber: string | null,
+  businessPhone: string | null
+): string | null {
+  const s = supplied?.trim() || null;
+  if (callerNumber) {
+    if (!s) return callerNumber;
+    if (businessPhone && digitsOf(s) === digitsOf(businessPhone)) return callerNumber;
+  }
+  return s;
+}
 
 // Pulls one or more booking calls out of whatever shape Vapi/Retell/curl sent.
 function parseCalls(

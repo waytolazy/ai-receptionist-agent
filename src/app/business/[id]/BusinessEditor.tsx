@@ -343,7 +343,8 @@ function AppointmentsEditor({
             const flagged =
               !!a.notes &&
               (a.notes.startsWith("[OUTSIDE BUSINESS HOURS]") ||
-                a.notes.startsWith("[POSSIBLE DOUBLE-BOOK]"));
+                a.notes.startsWith("[POSSIBLE DOUBLE-BOOK]") ||
+                a.notes.startsWith("[DATE IN PAST]"));
             return (
               <div
                 key={a.id}

@@ -4,7 +4,11 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 import type { Business, Service, Faq, AppointmentRequest } from "@/lib/types";
 import BusinessEditor from "./BusinessEditor";
 
+// Triple-lock against stale reads: render on every request, never reuse a
+// cached render, and never cache the underlying data fetches.
 export const dynamic = "force-dynamic";
+export const revalidate = 0;
+export const fetchCache = "force-no-store";
 
 async function fetchAll(id: string): Promise<{
   business: Business | null;

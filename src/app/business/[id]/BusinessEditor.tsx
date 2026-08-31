@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   Business,
   Service,
@@ -306,6 +306,11 @@ function AppointmentsEditor({
   const [items, setItems] = useState<AppointmentRequest[]>(initial);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  // When router.refresh() re-renders the server component with fresh data,
+  // adopt it — otherwise this list keeps showing whatever it was first
+  // rendered with and edits look like they "didn't save" after a refresh.
+  useEffect(() => setItems(initial), [initial]);
+
   async function setStatus(id: string, status: AppointmentRequest["status"]) {
     setBusyId(id);
     const res = await fetch(`/api/business/${businessId}/appointments/${id}`, {
@@ -316,6 +321,9 @@ function AppointmentsEditor({
     if (res.ok) {
       setItems((arr) => arr.map((a) => (a.id === id ? { ...a, status } : a)));
       router.refresh();
+    } else {
+      const body = await res.json().catch(() => ({}));
+      alert(`Couldn't update the appointment: ${body.error ?? res.statusText}`);
     }
     setBusyId(null);
   }
@@ -436,6 +444,9 @@ function ServicesEditor({
   const router = useRouter();
   const [items, setItems] = useState<Service[]>(initial);
   const [busy, setBusy] = useState(false);
+
+  // Adopt fresh server data after router.refresh() (see AppointmentsEditor).
+  useEffect(() => setItems(initial), [initial]);
 
   function patch(id: string, partial: Partial<Service>) {
     setItems((arr) => arr.map((s) => (s.id === id ? { ...s, ...partial } : s)));
@@ -579,6 +590,9 @@ function FaqsEditor({
   const router = useRouter();
   const [items, setItems] = useState<Faq[]>(initial);
   const [busy, setBusy] = useState(false);
+
+  // Adopt fresh server data after router.refresh() (see AppointmentsEditor).
+  useEffect(() => setItems(initial), [initial]);
 
   function patch(id: string, partial: Partial<Faq>) {
     setItems((arr) => arr.map((f) => (f.id === id ? { ...f, ...partial } : f)));

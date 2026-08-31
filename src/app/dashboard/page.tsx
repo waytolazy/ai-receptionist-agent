@@ -6,6 +6,8 @@ import NewBusinessForm from "./NewBusinessForm";
 // Server component — fetches the business list with the service-role key.
 // No auth in v1; if you add auth later, swap to a per-user query.
 export const dynamic = "force-dynamic";
+export const revalidate = 0;
+export const fetchCache = "force-no-store";
 
 async function fetchBusinesses(): Promise<Business[]> {
   const supabase = getSupabaseAdmin();

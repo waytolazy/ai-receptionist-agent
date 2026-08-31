@@ -11,6 +11,14 @@ import { createClient, SupabaseClient } from "@supabase/supabase-js";
 let adminSingleton: SupabaseClient | null = null;
 let anonSingleton: SupabaseClient | null = null;
 
+// Next.js patches global fetch() and may CACHE responses from server
+// components — which showed up in production as the dashboard rendering
+// stale appointment data (a confirmed row still showing pending after a
+// refresh) even though the database was correct. Forcing cache: "no-store"
+// on every Supabase request guarantees every query hits the database live.
+const noStoreFetch: typeof fetch = (input, init) =>
+  fetch(input, { ...init, cache: "no-store" });
+
 export function getSupabaseAdmin(): SupabaseClient {
   if (adminSingleton) return adminSingleton;
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -22,6 +30,7 @@ export function getSupabaseAdmin(): SupabaseClient {
   }
   adminSingleton = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: noStoreFetch },
   });
   return adminSingleton;
 }
@@ -37,6 +46,7 @@ export function getSupabaseAnon(): SupabaseClient {
   }
   anonSingleton = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: noStoreFetch },
   });
   return anonSingleton;
 }

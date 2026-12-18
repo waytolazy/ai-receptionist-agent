@@ -6,3 +6,7 @@ out
 .DS_Store
 *.log
 .vercel
+
+# Lead lists and local agent settings stay local
+prospects.csv
+.claude/
